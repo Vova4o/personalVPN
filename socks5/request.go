@@ -6,7 +6,9 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"sync"
 )
+
 
 const (
 	socksVersion5 byte = 0x05
@@ -184,24 +186,35 @@ func handleRequest(ctx context.Context, req *Request, clientConn net.Conn, diale
 		return fmt.Errorf("send success reply: %w", err)
 	}
 
-	errChan := make(chan error, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+
 	go func() {
-		_, err := io.Copy(destConn, clientConn)
-		errChan <- err
+		defer wg.Done()
+		_, _ = io.Copy(destConn, clientConn)
+		if tcpConn, ok := destConn.(*net.TCPConn); ok {
+			_ = tcpConn.CloseWrite()
+		}
 	}()
 
 	go func() {
-		_, err := io.Copy(clientConn, destConn)
-		errChan <- err
+		defer wg.Done()
+		_, _ = io.Copy(clientConn, destConn)
+		if tcpConn, ok := clientConn.(*net.TCPConn); ok {
+			_ = tcpConn.CloseWrite()
+		}
+	}()
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
 	}()
 
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case err := <-errChan:
-		if err != nil && err != io.EOF {
-			return fmt.Errorf("data relay: %w", err)
-		}
+	case <-done:
 		return nil
 	}
 }

@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
+	"fmt"
 	"log"
 	"net"
 	"os"
@@ -16,11 +18,18 @@ import (
 
 func main() {
 	addrFlag := flag.String("addr", ":1080", "TCP address to listen on for SOCKS5 connections")
+	tlsAddrFlag := flag.String("tls-addr", "", "TCP address to listen on for TLS SOCKS5 connections")
+	tlsCertFlag := flag.String("tls-cert", "", "Path to TLS certificate file")
+	tlsKeyFlag := flag.String("tls-key", "", "Path to TLS key file")
 	userFlag := flag.String("user", "", "Username for SOCKS5 authentication (optional)")
 	passFlag := flag.String("pass", "", "Password for SOCKS5 authentication (optional)")
 	flag.Parse()
 
 	addr := getEnv("SOCKS_ADDR", *addrFlag)
+	tlsAddr := getEnv("SOCKS_TLS_ADDR", *tlsAddrFlag)
+	tlsCertFile := getEnv("SOCKS_TLS_CERT", *tlsCertFlag)
+	tlsKeyFile := getEnv("SOCKS_TLS_KEY", *tlsKeyFlag)
+
 	user := getEnv("SOCKS_USER", *userFlag)
 	pass := getEnv("SOCKS_PASS", *passFlag)
 
@@ -60,33 +69,66 @@ func main() {
 		log.Println("WARNING: Starting SOCKS5 server WITHOUT authentication. This acts as an open proxy.")
 	}
 
-	server, err := socks5.NewServer(cfg)
-	if err != nil {
-		log.Fatalf("Failed to initialize server: %v", err)
+	var servers []*socks5.Server
+	errChan := make(chan error, 2)
+
+	// Start plain SOCKS5 server if address is set
+	if addr != "" {
+		server, err := socks5.NewServer(cfg)
+		if err != nil {
+			log.Fatalf("Failed to initialize plain SOCKS5 server: %v", err)
+		}
+		servers = append(servers, server)
+		go func() {
+			log.Printf("Plain SOCKS5 server listening on %s", addr)
+			if err := server.ListenAndServe(addr); err != nil {
+				errChan <- fmt.Errorf("socks5 plain listener: %w", err)
+			}
+		}()
+	}
+
+	// Start SOCKS5 over TLS server if address and certificate files are set
+	if tlsAddr != "" && tlsCertFile != "" && tlsKeyFile != "" {
+		cert, err := tls.LoadX509KeyPair(tlsCertFile, tlsKeyFile)
+		if err != nil {
+			log.Fatalf("Failed to load TLS key pair from (%s, %s): %v", tlsCertFile, tlsKeyFile, err)
+		}
+		tlsConfig := &tls.Config{
+			Certificates: []tls.Certificate{cert},
+		}
+
+		tlsServer, err := socks5.NewServer(cfg)
+		if err != nil {
+			log.Fatalf("Failed to initialize TLS SOCKS5 server: %v", err)
+		}
+		servers = append(servers, tlsServer)
+		go func() {
+			log.Printf("SOCKS5 over TLS server listening on %s", tlsAddr)
+			if err := tlsServer.ListenAndServeTLS(tlsAddr, tlsConfig); err != nil {
+				errChan <- fmt.Errorf("socks5 tls listener: %w", err)
+			}
+		}()
+	}
+
+	if len(servers) == 0 {
+		log.Fatal("No servers configured to run. Please specify SOCKS_ADDR or SOCKS_TLS_ADDR.")
 	}
 
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 
-	errChan := make(chan error, 1)
-
-	go func() {
-		log.Printf("SOCKS5 server listening on %s", addr)
-		if err := server.ListenAndServe(addr); err != nil {
-			errChan <- err
-		}
-	}()
-
 	select {
 	case sig := <-sigChan:
-		log.Printf("Received signal %v, shutting down SOCKS5 server...", sig)
+		log.Printf("Received signal %v, shutting down SOCKS5 servers...", sig)
 		_, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
-		if err := server.Close(); err != nil {
-			log.Fatalf("Graceful shutdown failed: %v", err)
+		for _, server := range servers {
+			if err := server.Close(); err != nil {
+				log.Printf("Graceful shutdown failed for a server: %v", err)
+			}
 		}
-		log.Println("SOCKS5 server stopped gracefully")
+		log.Println("All SOCKS5 servers stopped gracefully")
 
 	case err := <-errChan:
 		log.Fatalf("SOCKS5 server error: %v", err)
