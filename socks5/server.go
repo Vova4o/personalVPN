@@ -28,12 +28,13 @@ type Config struct {
 
 // Server implements the SOCKS5 proxy server.
 type Server struct {
-	cfg       *Config
-	dialer    *net.Dialer
-	mu        sync.Mutex
-	listeners map[net.Listener]struct{}
-	closed    bool
-	wg        sync.WaitGroup
+	cfg          *Config
+	dialer       *net.Dialer
+	mu           sync.Mutex
+	listeners    map[net.Listener]struct{}
+	closed       bool
+	shutdownChan chan struct{}
+	wg           sync.WaitGroup
 }
 
 // NewServer creates a new SOCKS5 Server with the given configuration.
@@ -48,9 +49,10 @@ func NewServer(cfg *Config) (*Server, error) {
 		}
 	}
 	return &Server{
-		cfg:       cfg,
-		dialer:    dialer,
-		listeners: make(map[net.Listener]struct{}),
+		cfg:          cfg,
+		dialer:       dialer,
+		listeners:    make(map[net.Listener]struct{}),
+		shutdownChan: make(chan struct{}),
 	}, nil
 }
 
@@ -111,6 +113,7 @@ func (s *Server) Close() error {
 		return nil
 	}
 	s.closed = true
+	close(s.shutdownChan)
 	var errs []error
 	for l := range s.listeners {
 		if err := l.Close(); err != nil {
@@ -150,6 +153,14 @@ func (s *Server) handleConn(conn net.Conn) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	go func() {
+		select {
+		case <-s.shutdownChan:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+
 	if method == MethodUserPass {
 		if s.cfg.Authenticator == nil {
 			s.log("unconfigured authenticator for method user/pass")
@@ -162,13 +173,16 @@ func (s *Server) handleConn(conn net.Conn) {
 		s.log("authentication succeeded for %s", conn.RemoteAddr().String())
 	}
 
+	// Reset deadline immediately after handshake and authentication.
+	// Many SOCKS5 clients (like Telegram) pre-warm and pool connections,
+	// so keeping the handshake timeout active during connection idle will close them.
+	_ = conn.SetDeadline(time.Time{})
+
 	req, err := readRequest(conn)
 	if err != nil {
 		s.log("read request failed from %s: %v", conn.RemoteAddr().String(), err)
 		return
 	}
-
-	_ = conn.SetDeadline(time.Time{})
 
 	s.log("processing request: %s %s:%d from %s", cmdName(req.Command), req.Address, req.Port, conn.RemoteAddr().String())
 
