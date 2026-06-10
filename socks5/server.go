@@ -2,6 +2,7 @@ package socks5
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -61,6 +62,18 @@ func (s *Server) ListenAndServe(addr string) error {
 	l, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", addr, err)
+	}
+	return s.Serve(l)
+}
+
+// ListenAndServeTLS starts the SOCKS5 server on the given TCP address using TLS encryption.
+func (s *Server) ListenAndServeTLS(addr string, tlsConfig *tls.Config) error {
+	if tlsConfig == nil {
+		return errors.New("tlsConfig is required for ListenAndServeTLS")
+	}
+	l, err := tls.Listen("tcp", addr, tlsConfig)
+	if err != nil {
+		return fmt.Errorf("tls listen on %s: %w", addr, err)
 	}
 	return s.Serve(l)
 }
