@@ -80,7 +80,7 @@ Environment="SOCKS_ADDR=:1080"
 Environment="SOCKS_TLS_ADDR=:10443"
 Environment="SOCKS_TLS_CERT=/etc/letsencrypt/live/vpn.yourdomain.com/fullchain.pem"
 Environment="SOCKS_TLS_KEY=/etc/letsencrypt/live/vpn.yourdomain.com/privkey.pem"
-Environment="SOCKS_USERS=admin:your_admin_password,ksenia:your_user_password"
+Environment="SOCKS_USERS=admin:your_admin_password,user1:your_user_password"
 ExecStart=/usr/local/bin/vpn-socks5
 Restart=always
 RestartSec=5
@@ -108,7 +108,7 @@ Add the proxy directly to your Telegram client for text/media routing:
 - **Type**: `SOCKS5`
 - **Server**: `vpn.yourdomain.com`
 - **Port**: `1080`
-- **Username**: `ksenia`
+- **Username**: `user1`
 - **Password**: `your_user_password`
 
 ### 2. Shadowrocket (Encrypted HTTPS Tunnel)
